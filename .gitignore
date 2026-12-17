@@ -15,3 +15,6 @@ npm-debug.log*
 Thumbs.db
 .vscode/
 .idea/
+
+# Local backups of original 3D assets
+/assets_raw/

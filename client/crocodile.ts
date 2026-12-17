@@ -1,8 +1,9 @@
+import { model, batch } from './models.js';
 import * as THREE from 'three';
 import { TOOTH_SPECS, type DecoyStyle } from '../shared/teeth.js';
 import { seatAngle, type ToothPublicState } from '../shared/types.js';
 import { TABLE_HEIGHT } from './scene.js';
-import { createCrocodileScaleTexture, createRustyMetalTexture } from './textures.js';
+import { surface } from './textures.js';
 
 interface ToothMeshEntry {
   id: number;
@@ -15,7 +16,7 @@ interface ToothMeshEntry {
   decoyStyle: DecoyStyle;
 }
 
-const JAW_OPEN_ANGLE = -0.84; // ~48° wide open so all 4 clusters (16 teeth) are clearly clickable
+const JAW_OPEN_ANGLE = -0.63; // wide open so all 4 clusters (16 teeth) are clearly clickable
 const JAW_CLOSED_ANGLE = 0.03;
 
 export class MechanicalCrocodile {
@@ -44,11 +45,29 @@ export class MechanicalCrocodile {
   private tempVec = new THREE.Vector3();
 
   constructor() {
-    this.root.position.set(0, TABLE_HEIGHT + 0.038, 0);
-    this.root.scale.setScalar(0.84);
+    this.root.position.set(0, TABLE_HEIGHT, 0);
+
+    this.root.scale.set(1.13, 1, 1.08);
+    this.iron.onBeforeCompile = (shader) => {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <map_fragment>',
+        `
+        #include <map_fragment>
+        float oxide=dot(diffuseColor.rgb,vec3(.299,.587,.114));
+        diffuseColor.rgb=mix(vec3(oxide)*vec3(.94,.98,1.06),diffuseColor.rgb,.52);
+      `,
+      );
+    };
+    this.iron.roughness = 0.52;
+    this.iron.envMapIntensity = 1.35;
+    this.iron.normalScale.setScalar(0.57);
     this.buildTurntableBase();
     this.buildCrocodileHead();
     this.buildSixteenTeeth();
+    for (const g of [this.root, this.turntable, this.upperJawPivot, this.lowerJawGroup, ...this.gears]) {
+      batch(g, this.steel);
+      batch(g, this.iron);
+    }
   }
 
   public setTargetSeat(seat: number): void {
@@ -147,6 +166,9 @@ export class MechanicalCrocodile {
       this.jawAngle = JAW_OPEN_ANGLE + Math.sin(performance.now() * 0.0022) * 0.008;
     }
     this.upperJawPivot.rotation.x = this.jawAngle;
+    this.gears.forEach(
+      (g, i) => (g.rotation.x = (this.currentTurntableYaw + this.jawAngle) * (i % 2 ? -18 / 11 : 1)),
+    );
 
     // 3. Tooth depression & hover glow
     const pressLerp = 1 - Math.exp(-22 * dt);
@@ -154,13 +176,15 @@ export class MechanicalCrocodile {
       const targetPress = entry.pressed ? 1 : 0;
       entry.pressAnim += (targetPress - entry.pressAnim) * pressLerp;
 
-      const travel = 0.042 * entry.pressAnim;
+      const travel = 0.096 * entry.pressAnim;
       // Upper teeth retract upward (+Y); lower teeth retract downward (-Y)
       entry.mesh.position.y = entry.jaw === 'upper' ? entry.baseY + travel : entry.baseY - travel;
 
       const isHovered = this.hoveredToothId === entry.id && !entry.pressed && this.jawMode === 'open';
-      entry.material.emissive.setHex(isHovered ? 0xffb347 : entry.decoyStyle === 'gold' ? 0x261a04 : 0x000000);
-      entry.material.emissiveIntensity = isHovered ? 0.55 : entry.decoyStyle === 'gold' ? 0.25 : 0;
+      entry.material.emissive.setHex(
+        isHovered ? 0xff4902 : entry.decoyStyle === 'gold' ? 0x261a04 : 0x000000,
+      );
+      entry.material.emissiveIntensity = isHovered ? 1.2 : entry.decoyStyle === 'gold' ? 0.25 : 0;
     }
 
     // 4. Creepy crocodile eye tracking toward currently hovered tooth!
@@ -184,248 +208,332 @@ export class MechanicalCrocodile {
     const parent = eyePivot.parent!;
     const localTarget = parent.worldToLocal(worldTarget.clone()).sub(eyePivot.position);
     const desiredYaw = THREE.MathUtils.clamp(Math.atan2(localTarget.x, localTarget.z), -0.65, 0.65);
-    const desiredPitch = THREE.MathUtils.clamp(-Math.atan2(localTarget.y, Math.hypot(localTarget.x, localTarget.z)), -0.55, 0.55);
+    const desiredPitch = THREE.MathUtils.clamp(
+      -Math.atan2(localTarget.y, Math.hypot(localTarget.x, localTarget.z)),
+      -0.55,
+      0.55,
+    );
     const k = 1 - Math.exp(-14 * dt);
     eyePivot.rotation.y += (desiredYaw - eyePivot.rotation.y) * k;
     eyePivot.rotation.x += (desiredPitch - eyePivot.rotation.x) * k;
   }
 
-  private buildTurntableBase(): void {
-    const rustTex = createRustyMetalTexture();
-    const rustMat = new THREE.MeshStandardMaterial({
-      map: rustTex,
-      roughness: 0.72,
-      metalness: 0.75,
+  private iron = surface('rusted_iron', 0xaccaef, 1.05, 1.05, 0.82);
+  private steel = new THREE.MeshStandardMaterial({ color: 0x8e837b, roughness: 0.42, metalness: 0.79 });
+  private cavity = new THREE.MeshStandardMaterial({ color: 0x240f0b, roughness: 0.72 });
+  private gears: THREE.Group[] = [];
+
+  private part(
+    parent: THREE.Object3D,
+    geo: THREE.BufferGeometry,
+    mat: THREE.Material,
+    x: number,
+    y: number,
+    z: number,
+  ) {
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.set(x, y, z);
+    mesh.castShadow = mesh.receiveShadow = true;
+    parent.add(mesh);
+    return mesh;
+  }
+
+  private plate(
+    parent: THREE.Group,
+    sections: number[][],
+    y: number,
+    depth: number,
+    mat = this.iron,
+    bevel = 0.009,
+  ) {
+    const path = new THREE.Shape();
+    const points = sections.concat([...sections].reverse().map(([z, x]) => [z, -x]));
+    points.forEach(([z, x], i) => (i ? path.lineTo(x, -z) : path.moveTo(x, -z)));
+    path.closePath();
+    const geo = new THREE.ExtrudeGeometry(path, {
+      depth,
+      bevelSize: bevel,
+      bevelThickness: bevel,
+      bevelSegments: 3,
     });
+    geo.rotateX(-Math.PI / 2);
+    return this.part(parent, geo, mat, 0, y, 0);
+  }
 
-    // Stationary bolted iron ring on table
-    const outerRing = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.49, 0.04, 32), rustMat);
-    outerRing.position.y = 0.02;
-    outerRing.castShadow = true;
-    outerRing.receiveShadow = true;
-    this.root.add(outerRing);
+  private bolt(parent: THREE.Object3D, x: number, y: number, z: number, r = 0.015) {
+    return this.part(parent, new THREE.CylinderGeometry(r, r * 1.08, 0.014, 6), this.steel, x, y, z);
+  }
 
-    // Bolts around the outer ring
-    for (let i = 0; i < 8; i++) {
-      const a = (i * Math.PI * 2) / 8;
-      const bolt = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.02, 6), rustMat);
-      bolt.position.set(Math.sin(a) * 0.43, 0.045, Math.cos(a) * 0.43);
-      this.root.add(bolt);
-    }
-
-    // Rotating gear plate
-    this.turntable.position.y = 0.04;
+  private buildTurntableBase() {
     this.root.add(this.turntable);
-
-    const gearDisk = new THREE.Mesh(new THREE.CylinderGeometry(0.39, 0.39, 0.036, 28), rustMat);
-    gearDisk.position.y = 0.018;
-    gearDisk.castShadow = true;
-    gearDisk.receiveShadow = true;
-    this.turntable.add(gearDisk);
-
-    // Gear teeth around turntable edge
-    for (let i = 0; i < 18; i++) {
-      const a = (i * Math.PI * 2) / 18;
-      const cog = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.032, 0.055), rustMat);
-      cog.position.set(Math.sin(a) * 0.4, 0.018, Math.cos(a) * 0.4);
-      cog.rotation.y = a;
-      this.turntable.add(cog);
-    }
-  }
-
-  private buildCrocodileHead(): void {
-    const scales = createCrocodileScaleTexture();
-    const rustTex = createRustyMetalTexture();
-
-    const crocMat = new THREE.MeshStandardMaterial({
-      map: scales.map,
-      bumpMap: scales.bumpMap,
-      bumpScale: 0.022,
-      roughness: 0.68,
-      metalness: 0.14,
-    });
-
-    const gumMat = new THREE.MeshStandardMaterial({
-      color: 0x5c1c1e,
-      roughness: 0.45,
-      metalness: 0.05,
-    });
-
-    const metalMat = new THREE.MeshStandardMaterial({
-      map: rustTex,
-      roughness: 0.55,
-      metalness: 0.85,
-    });
-
-    // Center the jaw assembly slightly back so snout extends cleanly over the turntable
-    this.lowerJawGroup.position.set(0, 0.055, -0.18);
-    this.turntable.add(this.lowerJawGroup);
-
-    // Lower jaw body (wider at rear, tapered toward +Z snout)
-    const lowerRear = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.1, 0.32), crocMat);
-    lowerRear.position.set(0, 0.05, 0.14);
-    lowerRear.castShadow = true;
-    lowerRear.receiveShadow = true;
-    this.lowerJawGroup.add(lowerRear);
-
-    const lowerFront = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.085, 0.36), crocMat);
-    lowerFront.position.set(0, 0.045, 0.44);
-    lowerFront.castShadow = true;
-    lowerFront.receiveShadow = true;
-    this.lowerJawGroup.add(lowerFront);
-
-    const lowerTip = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.21, 0.085, 14), crocMat);
-    lowerTip.position.set(0, 0.045, 0.6);
-    lowerTip.castShadow = true;
-    this.lowerJawGroup.add(lowerTip);
-
-    // Dark crimson inner mouth / lower gums & tongue
-    const lowerGum = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.028, 0.52), gumMat);
-    lowerGum.position.set(0, 0.095, 0.36);
-    lowerGum.receiveShadow = true;
-    this.lowerJawGroup.add(lowerGum);
-
-    const tongue = new THREE.Mesh(
-      new THREE.SphereGeometry(0.13, 14, 10),
-      new THREE.MeshStandardMaterial({ color: 0x6b2226, roughness: 0.38 })
+    this.part(this.root, new THREE.CylinderGeometry(0.389, 0.405, 0.036, 64), this.iron, 0, 0.018, 0);
+    this.part(this.turntable, new THREE.CylinderGeometry(0.365, 0.374, 0.029, 64), this.steel, 0, 0.046, 0);
+    this.plate(
+      this.turntable,
+      [
+        [-0.336, 0.221],
+        [-0.271, 0.298],
+        [0.212, 0.289],
+        [0.294, 0.204],
+      ],
+      0.061,
+      0.028,
     );
-    tongue.scale.set(0.9, 0.28, 1.8);
-    tongue.position.set(0, 0.11, 0.33);
-    this.lowerJawGroup.add(tongue);
-
-    // Coiled steel spring hinge at the rear of the jaw (visible multi-coil springs + side gears)
-    const hingeAxle = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.034, 0.62, 12), metalMat);
-    hingeAxle.rotation.z = Math.PI / 2;
-    hingeAxle.position.set(0, 0.13, 0.03);
-    this.lowerJawGroup.add(hingeAxle);
-
-    for (const sx of [-0.27, 0.27]) {
-      for (let c = -1; c <= 1; c++) {
-        const spring = new THREE.Mesh(new THREE.TorusGeometry(0.052, 0.012, 8, 18), metalMat);
-        spring.rotation.y = Math.PI / 2;
-        spring.position.set(sx + c * 0.018, 0.13, 0.03);
-        this.lowerJawGroup.add(spring);
+    // Tapered cradle welded to the rotating plate. The scan has an open underside.
+    this.plate(
+      this.turntable,
+      [
+        [-0.254, 0.168],
+        [-0.11, 0.205],
+        [0.114, 0.181],
+        [0.246, 0.119],
+      ],
+      0.092,
+      0.044,
+    );
+    for (const side of [-1, 1]) {
+      for (let j = 0; j < 4; j++) {
+        const z = -0.11 + j * 0.085;
+        this.bolt(this.turntable, side * (0.211 - j * 0.012), 0.117, z, 0.012).rotation.z = Math.PI / 2;
       }
-      const sideGear = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.085, 0.022, 14), metalMat);
-      sideGear.rotation.z = Math.PI / 2;
-      sideGear.position.set(sx * 1.15, 0.13, 0.03);
-      this.lowerJawGroup.add(sideGear);
     }
-
-    // Upper jaw pivot sits on the rear hinge axle
-    this.upperJawPivot.position.set(0, 0.13, 0.03);
-    this.lowerJawGroup.add(this.upperJawPivot);
-
-    // Upper cranium & brow
-    const cranium = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.14, 0.3), crocMat);
-    cranium.position.set(0, 0.08, 0.12);
-    cranium.castShadow = true;
-    this.upperJawPivot.add(cranium);
-
-    // Upper snout
-    const upperSnout = new THREE.Mesh(new THREE.BoxGeometry(0.43, 0.095, 0.39), crocMat);
-    upperSnout.position.set(0, 0.055, 0.42);
-    upperSnout.castShadow = true;
-    this.upperJawPivot.add(upperSnout);
-
-    const upperTip = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.215, 0.095, 14), crocMat);
-    upperTip.position.set(0, 0.055, 0.59);
-    upperTip.castShadow = true;
-    this.upperJawPivot.add(upperTip);
-
-    // Nostrils on snout tip
-    for (const nx of [-0.065, 0.065]) {
-      const nostril = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.025, 0.03, 0.03, 10),
-        crocMat
-      );
-      nostril.position.set(nx, 0.11, 0.61);
-      this.upperJawPivot.add(nostril);
+    for (let i = 0; i < 24; i++) {
+      const a = (i * Math.PI) / 12;
+      this.bolt(this.root, 0.382 * Math.cos(a), 0.038, 0.382 * Math.sin(a), 0.011);
     }
-
-    // Upper palate / crimson gum roof
-    const upperGum = new THREE.Mesh(new THREE.BoxGeometry(0.39, 0.025, 0.52), gumMat);
-    upperGum.position.set(0, 0.005, 0.34);
-    this.upperJawPivot.add(upperGum);
-
-    // Subtle warm bounce fill inside the open jaws so upper teeth & crimson palate are clearly visible
-    const mouthFill = new THREE.PointLight(0xffc98a, 1.15, 1.3, 1.5);
-    mouthFill.position.set(0, 0.24, 0.68);
-    this.lowerJawGroup.add(mouthFill);
-
-    // Glossy pale crocodile eyes with vertical slit pupils
-    const buildEye = (x: number): THREE.Group => {
-      const ridge = new THREE.Mesh(new THREE.SphereGeometry(0.082, 14, 12), crocMat);
-      ridge.scale.set(1.0, 0.85, 1.15);
-      ridge.position.set(x, 0.17, 0.16);
-      this.upperJawPivot.add(ridge);
-
-      const pivot = new THREE.Group();
-      pivot.position.set(x, 0.18, 0.21);
-      this.upperJawPivot.add(pivot);
-
-      const eyeball = new THREE.Mesh(
-        new THREE.SphereGeometry(0.054, 16, 14),
-        new THREE.MeshStandardMaterial({
-          color: 0xe6ebd0,
-          emissive: 0x262919,
-          roughness: 0.12,
-          metalness: 0.05,
-        })
-      );
-      pivot.add(eyeball);
-
-      const pupil = new THREE.Mesh(
-        new THREE.BoxGeometry(0.013, 0.066, 0.02),
-        new THREE.MeshBasicMaterial({ color: 0x050303 })
-      );
-      pupil.position.z = 0.048;
-      pivot.add(pupil);
-
-      return pivot;
-    };
-
-    this.leftEyePivot = buildEye(-0.155);
-    this.rightEyePivot = buildEye(0.155);
+    for (const x of [-0.242, 0.242])
+      for (const z of [-0.23, 0.212]) this.bolt(this.turntable, x, 0.106, z, 0.023);
   }
 
-  private buildSixteenTeeth(): void {
-    // Chunky, unmistakably readable off-white mechanical teeth
-    const toothGeo = new THREE.ConeGeometry(0.038, 0.096, 10);
+  private gear(x: number, y: number, z: number, r: number, n: number) {
+    const wheel = new THREE.Group();
+    this.turntable.add(wheel);
+    wheel.position.set(x, y, z);
+    this.gears.push(wheel);
+    this.part(wheel, new THREE.CylinderGeometry(r, r, 0.032, 36), this.iron, 0, 0, 0).rotation.z =
+      Math.PI / 2;
+    for (let i = 0; i < n; i++) {
+      const a = (i * Math.PI * 2) / n;
+      this.part(
+        wheel,
+        new THREE.BoxGeometry(0.03, 0.016, 0.014),
+        this.steel,
+        0,
+        Math.cos(a) * r,
+        Math.sin(a) * r,
+      ).rotation.x = a;
+    }
+    this.bolt(wheel, Math.sign(x) * 0.02, 0, 0, r * 0.49).rotation.z = Math.PI / 2;
+  }
 
-    for (const spec of TOOTH_SPECS) {
-      const mat = new THREE.MeshStandardMaterial({
-        color: 0xefe6d0,
-        roughness: 0.3,
-        metalness: 0.05,
-      });
-
-      const mesh = new THREE.Mesh(toothGeo, mat);
-      mesh.scale.setScalar(spec.scale);
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-      mesh.userData.toothId = spec.id;
-
-      let baseY: number;
-      if (spec.jaw === 'upper') {
-        // Upper teeth hang down from upperJawPivot
-        mesh.rotation.x = Math.PI;
-        baseY = -0.032;
-        mesh.position.set(spec.localX, baseY, spec.localZ - 0.03);
-        this.upperJawPivot.add(mesh);
-      } else {
-        // Lower teeth protrude up from lowerJawGroup
-        baseY = 0.132;
-        mesh.position.set(spec.localX, baseY, spec.localZ);
-        this.lowerJawGroup.add(mesh);
+  private buildCrocodileHead() {
+    const upper = this.upperJawPivot,
+      lower = this.lowerJawGroup;
+    this.turntable.add(upper, lower);
+    upper.position.set(0, 0.246, -0.275);
+    lower.position.set(0, 0.092, -0.275);
+    // Recessed dark lining closes the open mandible without obscuring the steel rails.
+    const liner = this.iron.clone();
+    liner.color.set(0x593c35);
+    this.plate(
+      lower,
+      [
+        [0.005, 0.145],
+        [0.194, 0.184],
+        [0.369, 0.148],
+        [0.532, 0.088],
+        [0.615, 0.042],
+      ],
+      0.055,
+      0.029,
+      liner,
+    );
+    this.part(
+      lower,
+      new THREE.CylinderGeometry(0.046, 0.046, 0.31, 16),
+      this.cavity,
+      0,
+      0.119,
+      0.045,
+    ).rotation.z = Math.PI / 2;
+    for (let i = 0; i < 6; i++) {
+      this.part(
+        lower,
+        new THREE.CylinderGeometry(0.009, 0.009, 0.262 - i * 0.022, 8),
+        liner,
+        0,
+        0.093,
+        0.15 + i * 0.056,
+      ).rotation.z = Math.PI / 2;
+    }
+    model('crocodile_head').then((skull) => {
+      for (const [name, parent] of [
+        ['upper', upper],
+        ['lower', lower],
+      ] as const) {
+        const mesh = skull.getObjectByName(name) as THREE.Mesh;
+        mesh.material = this.iron;
+        mesh.castShadow = mesh.receiveShadow = true;
+        parent.add(mesh);
       }
+    });
+    for (const s of [-1, 1]) {
+      for (const jaw of [upper, lower]) {
+        const top = jaw === upper;
+        // Curved steel gum strips follow the scanned bone, turning inward at the tip.
+        const rail = [
+          [0.12, 0.019],
+          [0.2, 0.19],
+          [0.17, 0.33],
+          [0.141, 0.46],
+          [0.093, 0.56],
+          [0.036, 0.633],
+          [0, 0.645],
+        ];
+        const points = rail.map(([x, z]) => new THREE.Vector3(s * x, top ? -0.004 : 0.105, z));
+        this.part(
+          jaw,
+          new THREE.TubeGeometry(new THREE.CatmullRomCurve3(points), 32, 0.022, 8),
+          this.iron,
+          0,
+          0,
+          0,
+        );
+        for (const [x, z] of rail.slice(1, -1)) {
+          this.bolt(jaw, s * x, top ? -0.023 : 0.122, z, 0.013);
+        }
+        const strap = this.part(
+          jaw,
+          new THREE.BoxGeometry(0.026, 0.056, 0.205),
+          this.iron,
+          s * 0.224,
+          top ? 0.025 : 0.071,
+          0.059,
+        );
+        strap.rotation.y = -s * 0.15;
+        for (let i = 0; i < 3; i++)
+          this.bolt(jaw, s * (0.247 - i * 0.011), top ? 0.023 : 0.07, i * 0.069, 0.018).rotation.z =
+            Math.PI / 2;
+      }
+    }
+    for (const s of [-1, 1]) {
+      const eye = s < 0 ? this.leftEyePivot : this.rightEyePivot;
+      const mount = new THREE.Group();
+      upper.add(mount);
+      mount.position.set(s * 0.186, 0.099, 0.139);
+      mount.rotation.y = s * 0.88;
+      mount.rotation.x = 0.38;
+      this.part(mount, new THREE.CylinderGeometry(0.082, 0.089, 0.07, 6), this.iron, 0, 0, 0).rotation.x =
+        Math.PI / 2;
+      this.part(mount, new THREE.TorusGeometry(0.052, 0.009, 8, 6), this.steel, 0, 0, 0.04);
+      mount.add(eye);
+      eye.position.z = 0.04;
+      this.part(
+        eye,
+        new THREE.SphereGeometry(0.044, 24, 16),
+        new THREE.MeshStandardMaterial({ color: 0x181312, metalness: 0.73, roughness: 0.12 }),
+        0,
+        0,
+        0,
+      );
+      this.part(
+        eye,
+        new THREE.TorusGeometry(0.022, 0.003, 8, 20),
+        new THREE.MeshStandardMaterial({ emissive: 0xab3d0a }),
+        0,
+        0,
+        0.038,
+      );
+      this.part(
+        this.turntable,
+        new THREE.CylinderGeometry(0.061, 0.078, 0.16, 8),
+        this.iron,
+        s * 0.189,
+        0.17,
+        -0.258,
+      );
+      this.gear(s * 0.269, 0.246, -0.275, 0.079, 18);
+      this.gear(s * 0.269, 0.178, -0.16, 0.047, 11);
+      const spring = Array.from(
+        { length: 201 },
+        (_, i) =>
+          new THREE.Vector3(
+            s * 0.207 + 0.033 * Math.cos(i * 0.31416),
+            0.109 + i * 0.00097,
+            -0.346 + 0.033 * Math.sin(i * 0.31416),
+          ),
+      );
+      this.part(
+        this.turntable,
+        new THREE.TubeGeometry(new THREE.CatmullRomCurve3(spring), 200, 0.008, 8),
+        this.steel,
+        0,
+        0,
+        0,
+      );
+      const hose = [
+        [-0.145, 0.18],
+        [-0.344, 0.134],
+        [-0.41, 0.31],
+        [-0.327, 0.388],
+        [-0.236, 0.333],
+      ].map(([z, y]) => new THREE.Vector3(s * 0.225, y, z));
+      this.part(
+        this.turntable,
+        new THREE.TubeGeometry(new THREE.CatmullRomCurve3(hose), 36, 0.014, 10),
+        this.cavity,
+        0,
+        0,
+        0,
+      );
+    }
+  }
 
+  private buildSixteenTeeth() {
+    for (const spec of TOOTH_SPECS) {
+      const upper = spec.jaw === 'upper',
+        jaw = upper ? this.upperJawPivot : this.lowerJawGroup;
+      const x = Math.sign(spec.localX) * [0.188, 0.147, 0.096, 0.036][spec.slotIndex];
+      const z = spec.localZ + 0.075;
+      const y = upper ? -0.026 : 0.123;
+      this.part(jaw, new THREE.CylinderGeometry(0.038, 0.038, 0.022, 8), this.steel, x, y, z);
+      this.bolt(jaw, x * 0.77, y + (upper ? -0.013 : 0.013), z, 0.009);
+      const geo = new THREE.CylinderGeometry(0.006, 0.029, 0.099, 6, 3);
+      const p = geo.attributes.position;
+      for (let i = 0; i < p.count; i++) {
+        const t = p.getY(i) / 0.105 + 0.5;
+        p.setX(i, p.getX(i) * (1 + 0.48 * t) - Math.sign(x) * 0.012 * t * t);
+        p.setZ(i, p.getZ(i) - 0.021 * t * t);
+      }
+      geo.computeVertexNormals();
+      const material = new THREE.MeshStandardMaterial({
+        color: 0x827c76,
+        metalness: 0.73,
+        roughness: 0.48,
+        normalMap: this.iron.normalMap,
+        normalScale: new THREE.Vector2(0.18, 0.18),
+      });
+      material.onBeforeCompile = (shader) => {
+        shader.fragmentShader = shader.fragmentShader.replace(
+          '#include <emissivemap_fragment>',
+          `
+          #include <emissivemap_fragment>
+          float rim=1.-abs(dot(normal,normalize(vViewPosition)));
+          if(emissive.r>.4)totalEmissiveRadiance*=.8+rim*rim*5.;
+        `,
+        );
+      };
+      const baseY = y + (upper ? -0.054 : 0.054);
+      const mesh = this.part(jaw, geo, material, x, baseY, z);
+      mesh.scale.y = spec.scale;
+      if (upper) mesh.rotation.x = Math.PI;
+      mesh.userData.toothId = spec.id;
       this.toothMeshes.push(mesh);
       this.teeth.push({
         id: spec.id,
         jaw: spec.jaw,
         mesh,
-        material: mat,
+        material,
         baseY,
         pressed: false,
         pressAnim: 0,
@@ -444,9 +552,9 @@ export class MechanicalCrocodile {
       entry.material.roughness = 0.88;
       entry.material.metalness = 0.05;
     } else {
-      entry.material.color.setHex(0xe7dec8);
+      entry.material.color.setHex(0x827c76);
       entry.material.roughness = 0.34;
-      entry.material.metalness = 0.06;
+      entry.material.metalness = 0.73;
     }
   }
 }

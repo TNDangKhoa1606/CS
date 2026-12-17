@@ -275,6 +275,7 @@ function animate(now: number): void {
   const dt = Math.min(0.05, (now - lastFrameTime) / 1000);
   lastFrameTime = now;
 
+  horrorScene.focusing = isMyActiveTurn() && !isHoldingF;
   horrorScene.update(dt);
   crocodile.update(dt);
 

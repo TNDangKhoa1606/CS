@@ -69,7 +69,7 @@ body {
 /* Diegetic Taunt Hint & Center Banner */
 .taunt-hint {
   position: fixed;
-  top: 22%;
+  bottom: 16%;
   left: 50%;
   transform: translateX(-50%);
   z-index: 15;
@@ -609,3 +609,21 @@ button:disabled {
   font-size: 14px;
   line-height: 1.45;
 }
+
+/* Keep the table clear in first person. */
+.vignette-overlay { background: none; box-shadow: inset 0 0 24px #060403; }
+.hud-stat, .turn-panel, .turn-panel.my-turn {
+  border: none; background: none; backdrop-filter: none; box-shadow: none;
+  text-shadow: 0 2px 4px #000, 0 0 6px #000;
+}
+.hud-stat { padding: 8px 0; }
+.hud-value, .turn-label { font: 800 20px 'Arial Narrow', sans-serif; color: #fff2d6; }
+.hud-label { display: none; }
+.pot-stat .hud-value::before { content: '• HŨ: '; }
+.chips-stat .hud-value::before { content: '• TÚI: '; }
+.chips-stat .hud-value { font-size: 14px; margin-top: 5px; color: #e7c899; }
+.chat-drawer.collapsed .chat-messages { display: none; }
+.chat-drawer.collapsed { width: fit-content; }
+.turn-subtext { color: #ead8ba; }
+
+.hud-top-left { position: fixed; white-space: nowrap; }

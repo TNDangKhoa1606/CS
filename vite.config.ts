@@ -3,7 +3,6 @@ import path from 'node:path';
 
 export default defineConfig({
   root: path.resolve(__dirname, 'client'),
-  publicDir: false,
   server: {
     host: '0.0.0.0',
     port: 5175,

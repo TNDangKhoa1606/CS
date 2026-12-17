@@ -1,0 +1,18 @@
+Alligator Skull by SolidXperts
+https://sketchfab.com/3d-models/alligator-skull-2b72cf6cdf514933a9737c862eb47a87
+https://sketchfab.com/solidxperts
+CC BY 4.0 https://creativecommons.org/licenses/by/4.0/
+Adapted as crocodile_head.glb. Separated jaws, reduced geometry, trimmed teeth,
+remapped UVs, changed materials and added a rotating mechanical assembly.
+
+Stylized Mannequin Light and Human Hand by grab3d.com (CC0).
+Adapted for seated limb animation and a posed wooden hand.
+
+Poly Haven (CC0)
+https://polyhaven.com/a/industrial_workshop_foundry
+https://polyhaven.com/a/barrel_03
+https://polyhaven.com/a/worn_brick_wall
+https://polyhaven.com/a/worn_cracked_plaster
+https://polyhaven.com/a/dark_wooden_planks
+https://polyhaven.com/a/fine_grained_wood
+https://polyhaven.com/a/rusty_metal_03
